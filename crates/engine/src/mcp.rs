@@ -1,0 +1,183 @@
+//! icloud-mcp: calls the MCP server needs that the phone never did. Everything here is built
+//! from the engine's own pieces, the same ones the phone and desktop use, so nothing reaches
+//! Apple by a path Skykeep doesn't already take.
+
+use crate::drive::{ditem, DItem};
+use crate::notes::{gone, stored_runs};
+use crate::{failed, runtime, Account, EngineError};
+use quince_vfs::Remote;
+
+/// A file opened recently, as icloud.com's Recents lists it.
+pub struct Recent {
+    pub item: DItem,
+    pub opened_at: Option<i64>,
+}
+
+/// An item in iCloud Drive's Recently Deleted.
+pub struct Trashed {
+    pub item: DItem,
+}
+
+impl Account {
+    /// A note as Markdown: title, headings, lists, checklists, quotes, bold, italic, links.
+    pub fn note_markdown(&self, guid: &str) -> Result<String, EngineError> {
+        let (lock, _) = self.library()?;
+        runtime().block_on(async {
+            let l = lock.lock().await;
+            let get = || -> quince_core::Result<String> {
+                l.note(guid)?.ok_or_else(gone)?;
+                let text = l.note_body(guid)?.unwrap_or_default();
+                let runs = stored_runs(&l, guid)?.unwrap_or_default();
+                Ok(quince_icloud::markdown::note_to_markdown(&text, &runs))
+            };
+            get().map_err(failed)
+        })
+    }
+
+    /// A copy of `id` put in the folder `destination`.
+    pub fn drive_copy(&self, id: &str, destination: &str) -> Result<DItem, EngineError> {
+        let remote = self.drive()?;
+        let item = self.known(id)?;
+        let made = self.renewing(|| {
+            runtime().block_on(quince_icloud::drive::copy_to(
+                &remote.0.http,
+                &remote.0.docws,
+                &remote.0.drivews,
+                remote.0.params.clone(),
+                &item,
+                destination,
+            ))
+        })?;
+        let _ = runtime().block_on(remote.list(destination));
+        Ok(ditem(&made))
+    }
+
+    /// The files opened most recently, newest first.
+    pub fn drive_recents(&self) -> Result<Vec<Recent>, EngineError> {
+        let remote = self.drive()?;
+        let items = self.renewing(|| {
+            runtime().block_on(quince_icloud::drive::recents(
+                &remote.0.http,
+                &remote.0.docws,
+                remote.0.params.clone(),
+            ))
+        })?;
+        Ok(items
+            .iter()
+            .map(|r| Recent {
+                item: ditem(&r.item),
+                opened_at: r.opened_at,
+            })
+            .collect())
+    }
+
+    /// What iCloud Drive's Recently Deleted holds.
+    pub fn drive_trash(&self) -> Result<Vec<Trashed>, EngineError> {
+        let remote = self.drive()?;
+        let items = self.renewing(|| {
+            runtime().block_on(quince_icloud::drive::trash(
+                &remote.0.http,
+                &remote.0.drivews,
+                remote.0.params.clone(),
+            ))
+        })?;
+        Ok(items.iter().map(|i| Trashed { item: ditem(i) }).collect())
+    }
+
+    /// A file's bytes, read whole. Refused above `limit` bytes, before anything is fetched.
+    pub fn drive_read_bytes(&self, id: &str, limit: u64) -> Result<(DItem, Vec<u8>), EngineError> {
+        let item = self.known(id)?;
+        if item.kind == "FOLDER" || item.kind == "APP_LIBRARY" {
+            return Err(failed("That is a folder, not a file."));
+        }
+        let size = item.size.and_then(|s| u64::try_from(s).ok()).unwrap_or(0);
+        if size > limit {
+            return Err(failed(format!(
+                "The file is {size} bytes, more than the {limit} bytes that can be read at once."
+            )));
+        }
+        let staged = staging_dir(self)?.join(format!("read-{}", unique()));
+        let id = id.to_string();
+        let path = staged.to_string_lossy().to_string();
+        let result = self.drive_download(id, path);
+        let bytes = result.and_then(|()| std::fs::read(&staged).map_err(failed));
+        let _ = std::fs::remove_file(&staged);
+        Ok((ditem(&item), bytes?))
+    }
+
+    /// A new file named `name` in `folder`, holding `bytes`. One of that name there already is
+    /// kept, and this goes beside it as a copy with a new name.
+    pub fn drive_create_file(
+        &self,
+        folder: &str,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<DItem, EngineError> {
+        quince_icloud::drive::typed_name(name).map_err(failed)?;
+        let dir = staging_dir(self)?.join(format!("new-{}", unique()));
+        std::fs::create_dir_all(&dir).map_err(failed)?;
+        let staged = dir.join(name);
+        std::fs::write(&staged, bytes).map_err(failed)?;
+        let sent = self.drive_write_back(folder.to_string(), staged.to_string_lossy().to_string());
+        let _ = std::fs::remove_dir_all(&dir);
+        sent
+    }
+
+    /// The file `id`'s contents replaced with `bytes`. Refused when it changed at Apple since
+    /// the version `etag` names, so another device's newer edit is never written over.
+    pub fn drive_replace_file(
+        &self,
+        id: &str,
+        bytes: &[u8],
+        etag: Option<&str>,
+    ) -> Result<DItem, EngineError> {
+        let remote = self.drive()?;
+        let known = self.known(id)?;
+        let parent = known
+            .parent_id
+            .clone()
+            .ok_or_else(|| failed("That file has no folder."))?;
+        // Read the folder again, so the version replaced is Apple's current one.
+        let now = self.renewing(|| runtime().block_on(remote.list(&parent)))?;
+        let item = now
+            .into_iter()
+            .find(|i| i.drivewsid == id)
+            .ok_or_else(|| failed("That file isn't in iCloud Drive any more."))?;
+        if let Some(want) = etag {
+            if item.etag.as_deref() != Some(want) {
+                return Err(failed(
+                    "The file changed in iCloud since it was read. Read it again before replacing it.",
+                ));
+            }
+        }
+        let staged = staging_dir(self)?.join(format!("replace-{}", unique()));
+        std::fs::write(&staged, bytes).map_err(failed)?;
+        let sent = runtime().block_on(async { remote.replace(&item, &staged).await });
+        let _ = std::fs::remove_file(&staged);
+        match sent.map_err(failed)? {
+            Some(now) => {
+                let _ = runtime().block_on(remote.list(&parent));
+                Ok(ditem(&now))
+            }
+            None => Err(failed(
+                "The file changed in iCloud while it was being replaced. Nothing was written.",
+            )),
+        }
+    }
+}
+
+/// Where file bytes wait on their way to or from Apple: inside the account's own folder.
+fn staging_dir(account: &Account) -> Result<std::path::PathBuf, EngineError> {
+    let dir = account.dir.join("staging");
+    std::fs::create_dir_all(&dir).map_err(failed)?;
+    Ok(dir)
+}
+
+fn unique() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    format!("{t}-{}", N.fetch_add(1, Ordering::Relaxed))
+}

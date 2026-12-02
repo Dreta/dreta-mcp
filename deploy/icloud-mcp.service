@@ -1,0 +1,32 @@
+[Unit]
+Description=icloud-mcp, a remote MCP server for iCloud and mail
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=icloud-mcp
+Group=icloud-mcp
+Environment=ICLOUD_MCP_DATA=/var/lib/icloud-mcp
+Environment=ICLOUD_MCP_LISTEN=127.0.0.1:8787
+# Times without an offset are read in this zone. Remove to use the server's own.
+#Environment=ICLOUD_MCP_TIMEZONE=Europe/Berlin
+ExecStart=/usr/local/bin/icloud-mcp serve
+Restart=on-failure
+RestartSec=5
+
+StateDirectory=icloud-mcp
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/icloud-mcp
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

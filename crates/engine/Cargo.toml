@@ -1,0 +1,28 @@
+[package]
+name = "engine"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+description = "Skykeep's headless engine facade, vendored from quince-mobile and adapted for icloud-mcp."
+
+# Vendored from Skykeep's crates/quince-mobile at the commit pinned below. Local changes are
+# marked with `icloud-mcp:` comments so they can be carried over when updating.
+
+[lib]
+name = "quince_mobile"
+crate-type = ["lib"]
+
+[dependencies]
+quince-auth = { workspace = true }
+quince-icloud = { workspace = true }
+quince-core = { workspace = true }
+quince-media = { workspace = true }
+quince-sync = { workspace = true }
+quince-vfs = { workspace = true }
+serde_json = { workspace = true }
+uniffi = "0.32"
+jiff = "0.2.37"
+reqwest = { workspace = true }
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread"] }
