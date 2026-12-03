@@ -50,6 +50,28 @@ pub struct SearchArgs {
     pub limit: Option<usize>,
 }
 
+#[derive(Deserialize, JsonSchema, Default)]
+pub struct ReadDocumentArgs {
+    /// The document's id.
+    pub id: Option<String>,
+    /// Or its path from the top of iCloud Drive, such as Documents/Report.pages.
+    pub path: Option<String>,
+    /// Keynote: the slides to read, as one number such as 3 or a range such as 2-5. Leave out
+    /// for every slide.
+    pub slides: Option<String>,
+    /// Numbers: one sheet to read, by its name or its number counted from 1.
+    pub sheet: Option<String>,
+    /// Numbers: one table to read, by its name.
+    pub table: Option<String>,
+    /// Numbers: the first row of each table to show, counted from 1. Defaults to 1.
+    pub start_row: Option<usize>,
+    /// Numbers: at most this many rows of each table. Defaults to 100, or 500 with a sheet or
+    /// table chosen.
+    pub max_rows: Option<usize>,
+    /// Which part to read, counted from 1, when the result says the document comes in several.
+    pub part: Option<usize>,
+}
+
 #[derive(Deserialize, JsonSchema)]
 pub struct UploadArgs {
     /// The folder to put a new file in, by id or path. Leave out for the top of iCloud Drive.
@@ -281,7 +303,8 @@ impl Tools {
     }
 
     #[tool(
-        description = "Reads a text file's contents. For files that aren't text, use drive_download.",
+        description = "Reads a text file's contents. For Pages, Keynote and Numbers documents, use \
+        drive_read_document. For other files that aren't text, use drive_download.",
         annotations(read_only_hint = true)
     )]
     async fn drive_read_file(&self, Parameters(a): Parameters<Where>) -> Out {
@@ -289,7 +312,10 @@ impl Tools {
         let limit = self.state.max_file_bytes;
         let (item, bytes) = self.state.icloud.call(move |acc| acc.drive_read_bytes(&id, limit)).await?;
         let text = String::from_utf8(bytes)
-            .map_err(|_| format!("{} isn't a text file. Use drive_download for its bytes.", item.name))?;
+            .map_err(|_| match crate::iwork::Kind::of_name(&item.name) {
+                Some(_) => format!("{} is a document. Use drive_read_document to read it.", item.name),
+                None => format!("{} isn't a text file. Use drive_download for its bytes.", item.name),
+            })?;
         json(&serde_json::json!({ "item": self.item_out(&item), "text": text }))
     }
 
@@ -302,6 +328,73 @@ impl Tools {
             "item": self.item_out(&item),
             "base64": base64::engine::general_purpose::STANDARD.encode(&bytes),
         }))
+    }
+
+    #[tool(
+        description = "Reads a Pages, Keynote or Numbers document as Markdown. Pages gives the \
+        document's text with its headings, lists, tables and footnotes. Keynote gives each slide's \
+        title, text and presenter notes; choose slides to read only some. Numbers gives each sheet's \
+        tables as Markdown tables, and lists every sheet and table with its size; choose a sheet, a \
+        table, start_row and max_rows to read more of a large one. Images and charts are only \
+        named where they are. A long document comes in parts: the result says how many, and part \
+        reads the next.",
+        annotations(read_only_hint = true)
+    )]
+    async fn drive_read_document(&self, Parameters(a): Parameters<ReadDocumentArgs>) -> Out {
+        let options = crate::iwork::Options {
+            slides: a.slides.as_deref().map(slide_range).transpose()?,
+            sheet: a.sheet.filter(|s| !s.trim().is_empty()),
+            table: a.table.filter(|s| !s.trim().is_empty()),
+            start_row: a.start_row,
+            max_rows: a.max_rows,
+        };
+        let id = self.resolve(a.id, a.path).await?;
+        let (item, staged) = self
+            .state
+            .icloud
+            .call(move |acc| acc.drive_stage(&id, DOCUMENT_LIMIT))
+            .await?;
+        let staged = Staged(staged);
+        let name = item.name.clone();
+        let doc = tokio::task::spawn_blocking(move || {
+            let file = std::fs::File::open(&staged.0)
+                .map_err(|e| format!("The downloaded document couldn't be opened: {e}"))?;
+            crate::iwork::read(std::io::BufReader::new(file), &name, &options)
+        })
+        .await
+        .map_err(|e| format!("The request stopped unexpectedly: {e}"))??;
+
+        let parts = split_parts(&doc.markdown, PART_CHARS);
+        let count = parts.len().max(1);
+        let part = a.part.unwrap_or(1).max(1);
+        if part > count {
+            return Err(format!("The document comes in {count} parts, so there is no part {part}."));
+        }
+        let mut notes = doc.notes;
+        if count > 1 {
+            notes.push(if part < count {
+                format!("This is part {part} of {count}. Read part {} next.", part + 1)
+            } else {
+                format!("This is the last of {count} parts.")
+            });
+        }
+        let mut out = serde_json::json!({
+            "item": self.item_out(&item),
+            "kind": doc.kind.word(),
+            "markdown": parts.get(part - 1).copied().unwrap_or(""),
+            "part": part,
+            "parts": count,
+        });
+        if let Some(n) = doc.slide_count {
+            out["slide_count"] = n.into();
+        }
+        if !doc.sheets.is_empty() {
+            out["sheets"] = serde_json::to_value(&doc.sheets).map_err(|e| e.to_string())?;
+        }
+        if !notes.is_empty() {
+            out["notes"] = notes.into();
+        }
+        json(&out)
     }
 
     #[tool(
@@ -385,5 +478,84 @@ impl Tools {
         let id = a.id.clone();
         self.state.icloud.call(move |acc| acc.drive_delete(id)).await?;
         Ok(format!("Moved {} to Recently Deleted.", item.name))
+    }
+}
+
+/// The largest document drive_read_document downloads. Only its text is read, never its images
+/// or movies, so a large presentation costs disk space for a moment, not memory.
+const DOCUMENT_LIMIT: u64 = 250 * 1024 * 1024;
+
+/// About how much Markdown one part of a document holds.
+const PART_CHARS: usize = 100_000;
+
+/// A downloaded file, removed when done with, however that ends.
+struct Staged(std::path::PathBuf);
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Slides as asked: one number, or a first and last joined by a dash.
+fn slide_range(s: &str) -> Result<(usize, usize), String> {
+    let bad = || format!("slides should be a slide number such as 3, or a range such as 2-5, not {s}.");
+    let number = |t: &str| t.trim().parse::<usize>().ok().filter(|n| *n > 0);
+    let (from, to) = match s.split_once('-') {
+        Some((a, b)) => (number(a).ok_or_else(bad)?, number(b).ok_or_else(bad)?),
+        None => {
+            let n = number(s).ok_or_else(bad)?;
+            (n, n)
+        }
+    };
+    if from > to {
+        return Err(bad());
+    }
+    Ok((from, to))
+}
+
+/// Markdown in parts of about `max` characters, split between paragraphs where it can be, and
+/// between lines where a paragraph, such as a long table, is longer than that.
+fn split_parts(markdown: &str, max: usize) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut rest = markdown;
+    while rest.chars().count() > max {
+        let limit = rest.char_indices().nth(max).map_or(rest.len(), |(i, _)| i);
+        let window = &rest[..limit];
+        let cut = window
+            .rfind("\n\n")
+            .filter(|i| *i > limit / 2)
+            .or_else(|| window.rfind('\n').filter(|i| *i > 0))
+            .unwrap_or(limit);
+        parts.push(rest[..cut].trim_end());
+        rest = rest[cut..].trim_start_matches('\n');
+    }
+    if !rest.is_empty() || parts.is_empty() {
+        parts.push(rest);
+    }
+    parts
+}
+
+#[cfg(test)]
+mod document_tests {
+    use super::*;
+
+    #[test]
+    fn slide_ranges_read_one_or_two_numbers() {
+        assert_eq!(slide_range("3"), Ok((3, 3)));
+        assert_eq!(slide_range(" 2 - 5 "), Ok((2, 5)));
+        assert!(slide_range("5-2").is_err());
+        assert!(slide_range("0").is_err());
+        assert!(slide_range("first").is_err());
+    }
+
+    #[test]
+    fn parts_split_between_paragraphs() {
+        let text = format!("{}\n\n{}\n\n{}", "a".repeat(60), "b".repeat(60), "c".repeat(10));
+        let parts = split_parts(&text, 100);
+        assert_eq!(parts, vec!["a".repeat(60), "b".repeat(60) + "\n\n" + &"c".repeat(10)]);
+        assert_eq!(split_parts("", 100), vec![""]);
+        let long = "x".repeat(250);
+        assert_eq!(split_parts(&long, 100).concat(), long);
     }
 }

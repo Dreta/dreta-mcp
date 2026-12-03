@@ -51,6 +51,8 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["loggin
 webpki-roots = "1.0.12"
 futures = "0.3.34"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+zip = { version = "8.6.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+snap = "1.1.1"
 
 [profile.dev]
 debug = "line-tables-only"

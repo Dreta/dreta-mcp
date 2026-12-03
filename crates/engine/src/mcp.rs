@@ -137,25 +137,44 @@ impl Account {
         Ok(items.iter().map(|i| Trashed { item: ditem(i) }).collect())
     }
 
-    /// A file's bytes, read whole. Refused above `limit` bytes, before anything is fetched.
+    /// A file's bytes, read whole. Refused above `limit` bytes.
     pub fn drive_read_bytes(&self, id: &str, limit: u64) -> Result<(DItem, Vec<u8>), EngineError> {
+        let (item, staged) = self.drive_stage(id, limit)?;
+        let bytes = std::fs::read(&staged).map_err(failed);
+        let _ = std::fs::remove_file(&staged);
+        Ok((item, bytes?))
+    }
+
+    /// A file downloaded whole into a new file of its own, to be read there and then removed by
+    /// the caller. Refused above `limit` bytes. A Pages, Keynote or Numbers document is listed
+    /// at the size of its parts, which Apple serves zipped together, often much smaller: for
+    /// those, the listed size only turns away what is far too large, and the size that arrives
+    /// decides.
+    pub fn drive_stage(&self, id: &str, limit: u64) -> Result<(DItem, std::path::PathBuf), EngineError> {
         let item = self.known(id)?;
         if item.kind == "FOLDER" || item.kind == "APP_LIBRARY" {
             return Err(failed("That is a folder, not a file."));
         }
-        let size = item.size.and_then(|s| u64::try_from(s).ok()).unwrap_or(0);
-        if size > limit {
-            return Err(failed(format!(
+        let shown = ditem(&item);
+        let too_big = |size: u64| {
+            failed(format!(
                 "The file is {size} bytes, more than the {limit} bytes that can be read at once."
-            )));
+            ))
+        };
+        let listed = item.size.and_then(|s| u64::try_from(s).ok()).unwrap_or(0);
+        let package = is_package_document(&shown.name);
+        if listed > if package { limit.saturating_mul(4) } else { limit } {
+            return Err(too_big(listed));
         }
         let staged = staging_dir(self)?.join(format!("read-{}", unique()));
-        let id = id.to_string();
         let path = staged.to_string_lossy().to_string();
-        let result = self.drive_download(id, path);
-        let bytes = result.and_then(|()| std::fs::read(&staged).map_err(failed));
-        let _ = std::fs::remove_file(&staged);
-        Ok((ditem(&item), bytes?))
+        self.drive_download(id.to_string(), path)?;
+        let size = std::fs::metadata(&staged).map_err(failed)?.len();
+        if size > limit {
+            let _ = std::fs::remove_file(&staged);
+            return Err(too_big(size));
+        }
+        Ok((shown, staged))
     }
 
     /// A new file named `name` in `folder`, holding `bytes`. One of that name there already is
@@ -272,6 +291,12 @@ fn staging_dir(account: &Account) -> Result<std::path::PathBuf, EngineError> {
     let dir = account.dir.join("staging");
     std::fs::create_dir_all(&dir).map_err(failed)?;
     Ok(dir)
+}
+
+/// Whether a file of this name is a document Apple keeps as a package of parts.
+fn is_package_document(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    [".pages", ".key", ".numbers"].iter().any(|e| lower.ends_with(e))
 }
 
 fn unique() -> String {

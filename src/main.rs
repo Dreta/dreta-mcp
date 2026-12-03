@@ -3,6 +3,7 @@
 
 mod drive_index;
 mod icloud;
+mod iwork;
 mod login;
 mod mail;
 mod paths;
