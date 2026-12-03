@@ -51,6 +51,9 @@ impl Paths {
     pub fn mail_secrets(&self) -> PathBuf {
         self.root.join("mail-secrets.json")
     }
+    pub fn drive_index(&self) -> PathBuf {
+        self.root.join("drive-index.json")
+    }
 }
 
 fn default_root() -> Result<PathBuf> {

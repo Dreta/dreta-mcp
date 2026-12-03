@@ -1,6 +1,7 @@
 //! icloud-mcp: a remote MCP server for iCloud Notes, Reminders, Calendar, Contacts, Drive and
 //! Mail, built on Skykeep's engine.
 
+mod drive_index;
 mod icloud;
 mod login;
 mod mail;

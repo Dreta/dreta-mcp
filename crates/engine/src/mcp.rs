@@ -2,7 +2,8 @@
 //! from the engine's own pieces, the same ones the phone and desktop use, so nothing reaches
 //! Apple by a path Skykeep doesn't already take.
 
-use crate::drive::{ditem, DItem};
+use crate::drive::{ditem, DItem, Session};
+use quince_core::drive::DriveItem;
 use crate::notes::{gone, stored_runs};
 use crate::{failed, runtime, Account, EngineError};
 use quince_vfs::Remote;
@@ -32,6 +33,58 @@ impl Account {
             };
             get().map_err(failed)
         })
+    }
+
+    /// Every iCloud Drive folder the library knows, from the top down, read from the library
+    /// alone: nothing is asked of Apple. Folders shared with this account are left out, since
+    /// Skykeep can't list them yet.
+    pub fn drive_known_folders(&self) -> Result<Vec<String>, EngineError> {
+        let (lock, _) = self.library()?;
+        runtime().block_on(async {
+            let l = lock.lock().await;
+            let mut found = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            let mut queue =
+                std::collections::VecDeque::from([quince_core::drive::ROOT.to_string()]);
+            while let Some(id) = queue.pop_front() {
+                if !seen.insert(id.clone()) {
+                    continue;
+                }
+                for child in l.drive_children(&id).map_err(failed)? {
+                    if child.is_container() && !child.shared_with_me() {
+                        queue.push_back(child.drivewsid);
+                    }
+                }
+                found.push(id);
+            }
+            Ok(found)
+        })
+    }
+
+    /// An item the library has never seen, such as one found through Recents, looked up at
+    /// Apple by its id. Its folder is then listed, so the library knows it and everything
+    /// beside it from then on.
+    pub(crate) fn known_from_apple(&self, id: &str) -> Result<DriveItem, EngineError> {
+        let remote = self.drive()?;
+        let found = self.renewing(|| runtime().block_on(item_at_apple(&remote.0, id)))?;
+        let item = found.ok_or_else(|| failed("That item isn't in iCloud Drive any more."))?;
+        if let Some(parent) = item.parent_id.clone() {
+            if self.renewing(|| runtime().block_on(remote.list(&parent))).is_ok() {
+                let (lock, _) = self.library()?;
+                let stored = runtime()
+                    .block_on(async { lock.lock().await.drive_item(id) })
+                    .map_err(failed)?;
+                if let Some(stored) = stored {
+                    return Ok(stored);
+                }
+            }
+        }
+        Ok(item)
+    }
+
+    /// One item by id: from the library, or from Apple when the library hasn't seen it.
+    pub fn drive_lookup(&self, id: &str) -> Result<DItem, EngineError> {
+        Ok(ditem(&self.known(id)?))
     }
 
     /// A copy of `id` put in the folder `destination`.
@@ -164,6 +217,54 @@ impl Account {
             )),
         }
     }
+}
+
+/// One item as Apple holds it now, read with `retrieveItemDetails`, as icloud.com reads one.
+/// `None` when Apple has no such item.
+async fn item_at_apple(s: &Session, id: &str) -> Result<Option<DriveItem>, String> {
+    let url = format!("{}/retrieveItemDetails", s.drivews.trim_end_matches('/'));
+    let body = serde_json::json!({ "items": [{ "drivewsid": id, "includeHierarchy": false }] });
+    let response = s
+        .http
+        .post(url)
+        .query(&s.params)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = response.status();
+    let text = response.text().await.map_err(|e| e.to_string())?;
+    if matches!(status.as_u16(), 421 | 450) {
+        // Worded as Skykeep words it, so `renewing` signs in again and asks once more.
+        return Err(quince_icloud::Error::ReauthRequired.to_string());
+    }
+    if !status.is_success() {
+        return Err(format!(
+            "Drive returned {status}: {}",
+            text.chars().take(160).collect::<String>()
+        ));
+    }
+    let reply: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("Drive returned invalid JSON: {e}"))?;
+    let item = reply
+        .get("items")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|i| i.get("drivewsid").and_then(serde_json::Value::as_str) == Some(id))
+        })
+        .filter(|i| {
+            i.get("status")
+                .and_then(serde_json::Value::as_str)
+                .is_none_or(|s| s == "OK")
+        });
+    // Skykeep's folder parser reads an item the same way, given it inside a folder's answer.
+    Ok(item.and_then(|i| {
+        quince_icloud::drive::parse_folder(&serde_json::json!([{ "items": [i] }]))
+            .into_iter()
+            .next()
+    }))
 }
 
 /// Where file bytes wait on their way to or from Apple: inside the account's own folder.

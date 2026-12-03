@@ -93,6 +93,7 @@ async fn run(paths: Paths, args: ServeArgs, tz: jiff::tz::TimeZone) -> Result<()
     });
 
     tokio::spawn(icloud.clone().run(Duration::from_secs(args.sync_minutes.max(1) * 60)));
+    tokio::spawn(icloud.clone().index_drive());
     {
         let verifier = verifier.clone();
         tokio::spawn(async move {

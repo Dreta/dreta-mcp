@@ -7,12 +7,6 @@ use rmcp::handler::server::wrapper::Parameters;
 use rmcp::{tool, tool_router};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::time::{Duration, Instant};
-
-/// How many folders one walk for search reads, at most.
-const WALK_LIMIT: usize = 1500;
-/// How long a walk is good for.
-const WALK_FRESH: Duration = Duration::from_secs(3600);
 
 #[derive(Serialize)]
 struct Item {
@@ -151,36 +145,10 @@ impl Tools {
         Ok(current)
     }
 
+    /// An item by id: as last seen, or looked up at Apple when it hasn't been seen yet.
     async fn item(&self, id: &str) -> Result<DItem, String> {
         let g = id.to_string();
-        self.state
-            .icloud
-            .call(move |a| a.drive_item(g))
-            .await?
-            .ok_or_else(|| format!("No item with the id {id} is known. List its folder first."))
-    }
-
-    /// Reads folders breadth first, so search finds what no one has opened yet.
-    async fn walk(&self) -> Result<(), String> {
-        let mut walked = self.state.icloud.drive_walked.lock().await;
-        if walked.is_some_and(|at| at.elapsed() < WALK_FRESH) {
-            return Ok(());
-        }
-        let mut queue = std::collections::VecDeque::from([self.root().await?]);
-        let mut count = 0;
-        while let Some(folder) = queue.pop_front() {
-            if count >= WALK_LIMIT {
-                break;
-            }
-            count += 1;
-            let f = folder.clone();
-            let Ok(children) = self.state.icloud.call(move |a| a.drive_children(f, true)).await else {
-                continue;
-            };
-            queue.extend(children.into_iter().filter(|c| c.folder).map(|c| c.id));
-        }
-        *walked = Some(Instant::now());
-        Ok(())
+        self.state.icloud.call(move |a| a.drive_lookup(&g)).await
     }
 
     fn bytes_of(&self, text: Option<String>, b64: Option<String>) -> Result<Vec<u8>, String> {
@@ -212,6 +180,7 @@ impl Tools {
         let folder = self.resolve(a.id, a.path).await?;
         let f = folder.clone();
         let mut items = self.state.icloud.call(move |acc| acc.drive_children(f, true)).await?;
+        self.state.icloud.drive_index.mark_read(&folder);
         items.sort_by(|a, b| b.folder.cmp(&a.folder).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
         json(&serde_json::json!({
             "folder_id": folder,
@@ -233,21 +202,50 @@ impl Tools {
     }
 
     #[tool(
-        description = "Finds files and folders whose name contains the words given. The first search \
-        in an hour reads every folder first, which can take a while for a large iCloud Drive.",
+        description = "Finds files and folders whose name contains the words given, newest first. \
+        Searches an index of iCloud Drive that the server keeps up to date in the background, \
+        so it answers at once. Each folder is read again about once an hour, so a file added \
+        on another device in the last hour may not be found yet; drive_recents lists those. \
+        The index field says whether the index covers every folder yet.",
         annotations(read_only_hint = true)
     )]
     async fn drive_search(&self, Parameters(a): Parameters<SearchArgs>) -> Out {
-        self.walk().await?;
         let q = a.query.clone();
         let found = self.state.icloud.call(move |acc| acc.drive_search(q)).await?;
-        json(
-            &found
+        let index = self.state.icloud.drive_index.status();
+        let note = if index.complete {
+            None
+        } else {
+            self.state.icloud.drive_index.wake();
+            Some(if index.folders_known == 0 {
+                "iCloud Drive is being indexed for the first time, so files may be missing from \
+                 these results. Search again in a few minutes."
+                    .to_string()
+            } else {
+                format!(
+                    "iCloud Drive is still being indexed: {} of {} folders found so far are read. \
+                     Files in the rest won't be found yet. Search again in a few minutes.",
+                    index.folders_known - index.folders_unread,
+                    index.folders_known
+                )
+            })
+        };
+        json(&serde_json::json!({
+            "items": found
                 .iter()
                 .take(a.limit.unwrap_or(50).min(200))
                 .map(|d| self.item_out(d))
                 .collect::<Vec<_>>(),
-        )
+            "index": {
+                "complete": index.complete,
+                "indexing": index.indexing,
+                "folders": index.folders_known,
+                "folders_unread": index.folders_unread,
+                "complete_at": index.complete_at.map(|t| time::iso(t, &self.state.tz)),
+                "problem": index.problem,
+                "note": note,
+            },
+        }))
     }
 
     #[tool(description = "Lists the files opened most recently, newest first.", annotations(read_only_hint = true))]

@@ -282,10 +282,15 @@ impl Account {
             });
         }
         let (lock, _) = self.library()?;
-        runtime()
+        let stored = runtime()
             .block_on(async { lock.lock().await.drive_item(id) })
-            .map_err(failed)?
-            .ok_or_else(|| failed("That item isn't in iCloud Drive any more."))
+            .map_err(failed)?;
+        match stored {
+            Some(item) => Ok(item),
+            // icloud-mcp: an id the library hasn't seen, such as one from Recents, is looked up
+            // at Apple instead of being called gone.
+            None => self.known_from_apple(id),
+        }
     }
 }
 

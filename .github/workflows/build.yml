@@ -49,14 +49,14 @@ jobs:
 
       - name: Package
         run: |
-          name=icloud-mcp-x86_64-linux
-          mkdir -p "dist/$name"
-          cp target/release/icloud-mcp LICENSE "dist/$name/"
-          cp deploy/icloud-mcp.service deploy/apache-icloud-mcp.conf "dist/$name/"
-          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          mkdir dist
+          cp target/release/icloud-mcp LICENSE dist/
+          cp deploy/icloud-mcp.service deploy/apache-icloud-mcp.conf dist/
 
+      # GitHub zips the folder's contents. Zip files don't keep the executable bit, so the
+      # binary is installed with install -m 0755.
       - uses: actions/upload-artifact@v4
         with:
           name: icloud-mcp-x86_64-linux
-          path: dist/icloud-mcp-x86_64-linux.tar.gz
+          path: dist/
           if-no-files-found: error

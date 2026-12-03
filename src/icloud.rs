@@ -1,6 +1,7 @@
 //! The iCloud side of the server: Skykeep's engine, kept signed in and synced in the
 //! background, and called from tools on blocking threads, since the engine runs its own runtime.
 
+use crate::drive_index::DriveIndex;
 use crate::paths::{self, Paths};
 use quince_mobile::{Account, DataState, EngineError, SessionState};
 use serde::Serialize;
@@ -35,8 +36,8 @@ pub struct ICloud {
     pub contacts: Mutex<Option<(Instant, Arc<quince_mobile::Book>)>>,
     /// Events seen in recent calendar reads, by id, as the base for changes to them.
     pub events: Mutex<std::collections::HashMap<String, quince_mobile::Ev>>,
-    /// When iCloud Drive's folders were last walked for search.
-    pub drive_walked: tokio::sync::Mutex<Option<Instant>>,
+    /// Every iCloud Drive folder, read in the background for search.
+    pub drive_index: DriveIndex,
 }
 
 fn session_word(s: SessionState) -> &'static str {
@@ -66,7 +67,6 @@ impl ICloud {
         let account = Account::new(paths.account().to_string_lossy().to_string())
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         Ok(Arc::new(Self {
-            paths,
             account: RwLock::new(account),
             kick: Notify::new(),
             status: Mutex::new(SyncStatus {
@@ -76,7 +76,8 @@ impl ICloud {
             }),
             contacts: Mutex::new(None),
             events: Mutex::new(std::collections::HashMap::new()),
-            drive_walked: tokio::sync::Mutex::new(None),
+            drive_index: DriveIndex::open(paths.drive_index()),
+            paths,
         }))
     }
 
@@ -179,7 +180,13 @@ impl ICloud {
             .contacts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.drive_index.reset();
         true
+    }
+
+    /// Keeps iCloud Drive's folders read for search. Never returns.
+    pub async fn index_drive(self: Arc<Self>) {
+        self.drive_index.run(&self).await;
     }
 
     async fn pass(&self) {
