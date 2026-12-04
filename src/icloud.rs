@@ -29,9 +29,12 @@ pub struct SyncStatus {
     /// How many photos and videos the copy of iCloud Photos holds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub photos: Option<u32>,
-    /// iCloud Photos is still being read for the first time, or Apple is still preparing it.
+    /// iCloud Photos is still being read for the first time.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub photos_loading: bool,
+    /// Apple is still preparing iCloud Photos for access from the web, so nothing can be read.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub photos_preparing: bool,
     /// Apple has more photos to send: the next pass comes soon, not after the usual wait.
     #[serde(skip)]
     pub photos_more: bool,
@@ -251,9 +254,17 @@ impl ICloud {
             loop {
                 match account.photos_sync() {
                     Ok(p) => {
+                        tracing::info!(
+                            photos = p.photos,
+                            more = p.more,
+                            preparing = p.preparing,
+                            paused = p.paused,
+                            "photos synced"
+                        );
                         problems.extend(p.refused.into_iter().map(|r| format!("photos: {r}")));
                         st.photos = Some(p.photos);
-                        st.photos_loading = p.more || p.preparing;
+                        st.photos_loading = p.more;
+                        st.photos_preparing = p.preparing;
                         st.photos_more = p.more && !p.paused;
                         if p.paused || !p.more || started.elapsed() > PHOTOS_BUDGET {
                             break;

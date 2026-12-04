@@ -560,7 +560,11 @@ fn mime_of(bytes: &[u8]) -> &'static str {
 impl Tools {
     fn photos_note(&self) -> Option<String> {
         let st = self.state.icloud.status();
-        if st.photos_loading {
+        if st.photos_preparing {
+            Some("Apple is still preparing iCloud Photos for access from the web, which can take \
+                  hours the first time. Photos will appear once it's done, with nothing to do \
+                  meanwhile.".into())
+        } else if st.photos_loading {
             Some("iCloud Photos is still being read on the server, so some photos may be missing for now.".into())
         } else if st.photos.is_none() && st.last_sync.is_none() {
             Some("iCloud Photos hasn't synced on the server yet.".into())
