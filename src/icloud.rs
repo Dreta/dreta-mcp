@@ -26,23 +26,7 @@ pub struct SyncStatus {
     /// Problems from the last pass, by service.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub problems: Vec<String>,
-    /// How many photos and videos the copy of iCloud Photos holds.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub photos: Option<u32>,
-    /// iCloud Photos is still being read for the first time.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub photos_loading: bool,
-    /// Apple is still preparing iCloud Photos for access from the web, so nothing can be read.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub photos_preparing: bool,
-    /// Apple has more photos to send: the next pass comes soon, not after the usual wait.
-    #[serde(skip)]
-    pub photos_more: bool,
 }
-
-/// How long one pass keeps reading iCloud Photos while Apple has more. A large library comes in
-/// over several passes, and the other services wait meanwhile.
-const PHOTOS_BUDGET: Duration = Duration::from_secs(90);
 
 pub struct ICloud {
     paths: Paths,
@@ -144,10 +128,7 @@ impl ICloud {
             }
             if Instant::now() >= next {
                 self.pass().await;
-                // A library still coming in carries on shortly, so a first read of a large one
-                // takes minutes rather than hours.
-                let soon = Duration::from_secs(15);
-                next = Instant::now() + if self.status().photos_more { soon } else { interval };
+                next = Instant::now() + interval;
             }
             let wait = next
                 .saturating_duration_since(Instant::now())
@@ -249,32 +230,6 @@ impl ICloud {
             }
             if let Err(e) = account.contacts_send(Vec::new(), Vec::new()) {
                 problems.push(format!("contacts: {e}"));
-            }
-            let started = Instant::now();
-            loop {
-                match account.photos_sync() {
-                    Ok(p) => {
-                        tracing::info!(
-                            photos = p.photos,
-                            more = p.more,
-                            preparing = p.preparing,
-                            paused = p.paused,
-                            "photos synced"
-                        );
-                        problems.extend(p.refused.into_iter().map(|r| format!("photos: {r}")));
-                        st.photos = Some(p.photos);
-                        st.photos_loading = p.more;
-                        st.photos_preparing = p.preparing;
-                        st.photos_more = p.more && !p.paused;
-                        if p.paused || !p.more || started.elapsed() > PHOTOS_BUDGET {
-                            break;
-                        }
-                    }
-                    Err(e) => {
-                        problems.push(format!("photos: {e}"));
-                        break;
-                    }
-                }
             }
             st.problems = problems;
             st.last_sync = Some(paths::now());

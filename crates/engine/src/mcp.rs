@@ -20,19 +20,6 @@ pub struct Trashed {
 }
 
 impl Account {
-    /// `read` run over the library as synced, holding it while it reads: Photos' queries,
-    /// which the phone's facade only offers as grids. Nothing is asked of Apple.
-    pub fn library_read<T>(
-        &self,
-        read: impl FnOnce(&quince_core::Library) -> quince_core::Result<T>,
-    ) -> Result<T, EngineError> {
-        let (lock, _) = self.library()?;
-        runtime().block_on(async {
-            let l = lock.lock().await;
-            read(&l).map_err(failed)
-        })
-    }
-
     /// A note as Markdown: title, headings, lists, checklists, quotes, bold, italic, links.
     pub fn note_markdown(&self, guid: &str) -> Result<String, EngineError> {
         let (lock, _) = self.library()?;

@@ -19,7 +19,7 @@ version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-only"
 publish = false
-description = "A remote MCP server for iCloud Notes, Reminders, Calendar, Contacts, Drive, Photos and Mail."
+description = "A remote MCP server for iCloud Notes, Reminders, Calendar, Contacts, Drive and Mail."
 
 [dependencies]
 engine = { path = "crates/engine" }
@@ -27,7 +27,6 @@ quince-auth = { workspace = true }
 quince-core = { workspace = true }
 quince-sync = { workspace = true }
 quince-icloud = { workspace = true }
-quince-media = { workspace = true }
 reqwest = { workspace = true }
 serde_json = { workspace = true }
 tokio = { version = "1", features = ["full"] }
