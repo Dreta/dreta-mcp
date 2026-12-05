@@ -1,0 +1,6 @@
+# The agent builds for Android, so it needs a toolchain with the aarch64-linux-android target.
+# It follows stable rather than the server's pinned version, where that target isn't installed.
+[toolchain]
+channel = "stable"
+targets = ["aarch64-linux-android"]
+profile = "minimal"

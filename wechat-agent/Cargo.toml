@@ -1,0 +1,32 @@
+[package]
+name = "wechat-agent"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+description = "Reads WeChat's database on a rooted Android phone and sends new messages to dreta-mcp."
+
+# Its own workspace, apart from the server's: it needs SQLCipher and OpenSSL, which the server
+# must never pick up through shared features.
+[workspace]
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+libc = "0.2"
+md-5 = "0.10"
+rpassword = "7.5"
+rusqlite = { version = "0.41.1", features = ["bundled-sqlcipher-vendored-openssl"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+# rustls with ring rather than ureq's default aws-lc-rs, which needs cmake to cross-compile.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip", "json"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
