@@ -39,6 +39,7 @@ pub struct ServeArgs {
 pub struct AppState {
     pub paths: Paths,
     pub icloud: Arc<ICloud>,
+    pub wechat: Arc<crate::wechat::store::Store>,
     pub tz: jiff::tz::TimeZone,
     pub max_file_bytes: u64,
 }
@@ -85,9 +86,12 @@ async fn run(paths: Paths, args: ServeArgs, tz: jiff::tz::TimeZone) -> Result<()
     if !icloud.signed_in() {
         tracing::warn!("iCloud isn't signed in. Run icloud-mcp login; the server picks it up.");
     }
+    let wechat = Arc::new(crate::wechat::store::Store::open(&paths.wechat())?);
+    tokio::spawn(crate::wechat::prune_daily(wechat.clone()));
     let state = Arc::new(AppState {
         paths: paths.clone(),
         icloud: icloud.clone(),
+        wechat: wechat.clone(),
         tz,
         max_file_bytes: args.max_file_mb * 1024 * 1024,
     });
@@ -121,6 +125,12 @@ async fn run(paths: Paths, args: ServeArgs, tz: jiff::tz::TimeZone) -> Result<()
 
     let app = axum::Router::new()
         .nest_service("/mcp", mcp)
+        .route(
+            "/wechat/ingest",
+            axum::routing::post(crate::wechat::ingest)
+                .with_state(wechat)
+                .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024)),
+        )
         .layer(middleware::from_fn_with_state(verifier.clone(), require_token))
         .route("/healthz", axum::routing::get(|| async { "ok" }));
 

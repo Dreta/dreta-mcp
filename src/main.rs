@@ -11,6 +11,7 @@ mod prompt;
 mod server;
 mod tokens;
 mod tools;
+mod wechat;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};

@@ -8,6 +8,7 @@ mod notes;
 mod reminders;
 mod status;
 pub mod time;
+mod wechat;
 
 use crate::server::AppState;
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -43,7 +44,8 @@ impl Tools {
                 + Self::calendar_router()
                 + Self::contacts_router()
                 + Self::drive_router()
-                + Self::mail_router(),
+                + Self::mail_router()
+                + Self::wechat_router(),
         }
     }
 }
@@ -55,7 +57,8 @@ to iCloud shortly after; icloud_list_pending shows any Apple turned down. Times 
 A time without an offset is read in the server's time zone, which icloud_status reports. Look \
 up ids with a search or list tool before changing anything. Deleting notes, reminders and files \
 moves them to Recently Deleted where iCloud has one. Sending mail can't be undone, so prefer \
-mail_save_draft unless the person asked to send.";
+mail_save_draft unless the person asked to send. WeChat tools are read-only and cover the last \
+90 days of messages, sent by the person's phone; media appear only as short descriptions.";
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for Tools {

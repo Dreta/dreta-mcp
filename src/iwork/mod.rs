@@ -10,7 +10,7 @@ mod archive;
 mod keynote;
 mod numbers;
 mod pages;
-mod pb;
+pub(crate) mod pb;
 mod table;
 mod text;
 

@@ -53,6 +53,8 @@ futures = "0.3.34"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 zip = { version = "8.6.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 snap = "1.1.1"
+rusqlite = { version = "0.41.1", features = ["bundled"] }
+roxmltree = "0.21"
 
 [profile.dev]
 debug = "line-tables-only"

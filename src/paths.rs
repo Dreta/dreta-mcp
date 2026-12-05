@@ -7,6 +7,7 @@
 //!   tokens-used.json  when each token was last used, written by the server
 //!   mail.json      mail accounts: servers and addresses
 //!   mail-secrets.json  mail passwords
+//!   wechat.db      WeChat messages from the last 90 days, sent by the phone agent
 //! ```
 
 use anyhow::{Context, Result};
@@ -53,6 +54,9 @@ impl Paths {
     }
     pub fn drive_index(&self) -> PathBuf {
         self.root.join("drive-index.json")
+    }
+    pub fn wechat(&self) -> PathBuf {
+        self.root.join("wechat.db")
     }
 }
 
