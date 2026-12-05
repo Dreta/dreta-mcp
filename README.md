@@ -1,10 +1,10 @@
-# Dreta's iCloud MCP
+# Dreta's Personal Context MCP
 
-Based on the incredible [YashwanthKamireddi/Skykeep](https://github.com/YashwanthKamireddi/Skykeep), Dreta's iCloud MCP allows you to host your own MCP server for iCloud services (Mail, Notes, Reminders, Calendar, Contacts, iCloud Drive with iWork apps read-only support).
+Based on the incredible [YashwanthKamireddi/Skykeep](https://github.com/YashwanthKamireddi/Skykeep), Dreta's Personal Context MCP allows you to host your own MCP server for iCloud services (Mail, Notes, Reminders, Calendar, Contacts, iCloud Drive with iWork apps read-only support).
 
-Unlike local-only MCP servers like Macuse, Dreta's iCloud MCP is self-hosted online, and can be accessed anywhere without requiring an available Mac. This includes Claude Duet, ChatGPT Dots, and other scenarios where local MCP servers cannot be accessed.
+Unlike local-only MCP servers like Macuse, Dreta's Personal Context MCP is self-hosted online, and can be accessed anywhere without requiring an available Mac. This includes Claude Duet, ChatGPT Dots, and other scenarios where local MCP servers cannot be accessed.
 
-Dreta's iCloud MCP is also completely open source.
+Dreta's Personal Context MCP is also completely open source.
 
 ## Setup
 
