@@ -6,8 +6,10 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Batches stay under this many bytes, so a reverse proxy with nginx's 1 MB default takes them.
-pub const MAX_BATCH_BYTES: usize = 800 * 1024;
+/// Batches stay under this many bytes. Uploads from mainland networks to servers abroad can be
+/// throttled to a few KB a second, so each batch has to finish well within the timeout; progress
+/// is saved after every batch.
+pub const MAX_BATCH_BYTES: usize = 100 * 1024;
 
 #[derive(Serialize, Default)]
 pub struct Batch<'a> {

@@ -267,18 +267,18 @@ impl Syncer {
             // A message still sending has no server id yet. It's sent once it gets one, by the
             // recheck below.
             let ready: Vec<Message> = rows.iter().filter(|m| m.svr_id != 0).cloned().collect();
+            // Saves the position after every batch, so a slow connection that fails partway
+            // still keeps what got through.
             for part in chunks(&ready, MAX_BATCH_BYTES) {
                 let r = self.send(&Batch { messages: part, ..Batch::default() })?;
                 sum.stored += r.stored;
+                sum.new += part.len();
+                self.status.messages_sent_since_start += part.len() as u64;
+                sent_any = true;
+                let upto = part.last().expect("chunks are never empty").local_id;
+                self.advance(&rows, upto)?;
             }
-            for m in &rows {
-                self.recent.insert(m.local_id, (m.time, hash_message(m)));
-            }
-            sum.new += ready.len();
-            self.status.messages_sent_since_start += ready.len() as u64;
-            self.state.cursor = last;
-            self.state.save(&self.home)?;
-            sent_any = true;
+            self.advance(&rows, last)?;
         }
         // Everything after the position is older than the window, so skip past it for good.
         if max_id > self.state.cursor {
@@ -291,25 +291,44 @@ impl Syncer {
         for m in reader::recent(&conn, self.state.cursor, recheck_from)? {
             let h = hash_message(&m);
             if self.recent.get(&m.local_id).map(|(_, old)| *old) != Some(h) {
-                self.recent.insert(m.local_id, (m.time, h));
                 if m.svr_id != 0 {
                     changed.push(m);
+                } else {
+                    self.recent.insert(m.local_id, (m.time, h));
                 }
             }
         }
         self.recent.retain(|_, (t, _)| *t >= recheck_from);
+        // A changed message counts as sent only once its batch got through, so a failed batch is
+        // tried again next round.
         for part in chunks(&changed, MAX_BATCH_BYTES) {
             let r = self.send(&Batch { messages: part, ..Batch::default() })?;
             sum.stored += r.stored;
+            sum.changed += part.len();
             sent_any = true;
+            for m in part {
+                self.recent.insert(m.local_id, (m.time, hash_message(m)));
+            }
         }
-        sum.changed = changed.len();
 
         self.status.last_sync_at = Some(crate::log::timestamp(now));
         self.status.newest_message_at = reader::newest_time(&conn)?.map(crate::log::timestamp);
         drop(conn);
         self.last_fp = Some(fp);
         Ok((sent_any || force).then_some(sum))
+    }
+
+    /// Moves the saved position up to `upto`, a local id within `rows`, remembering those rows
+    /// for the recheck of recent messages.
+    fn advance(&mut self, rows: &[Message], upto: i64) -> Result<()> {
+        if upto <= self.state.cursor {
+            return Ok(());
+        }
+        for m in rows.iter().filter(|m| m.local_id > self.state.cursor && m.local_id <= upto) {
+            self.recent.insert(m.local_id, (m.time, hash_message(m)));
+        }
+        self.state.cursor = upto;
+        self.state.save(&self.home)
     }
 
     /// Sends one batch, with who the account is and the agent's status.
